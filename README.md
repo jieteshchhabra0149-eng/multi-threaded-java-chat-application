@@ -1,208 +1,36 @@
-# NexusChat — Multithreaded Java Chat Application
+# NexusChat
 
-A **full-stack Java** real-time chat application built with Spring Boot, STOMP WebSocket, and Java 21 Virtual Threads. The frontend is rendered entirely by Java (Thymeleaf server-side templates) with WebSocket-driven real-time updates.
+**A real-time Java chat prototype for exploring WebSockets and concurrency.**
 
----
+NexusChat combines a Spring Boot backend with a Thymeleaf interface. Users can join chat rooms, exchange messages over STOMP, and see typing and presence updates.
 
-## Architecture
+## What the project demonstrates
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                        FRONTEND (Java/Thymeleaf)                │
-│  - Thymeleaf templates rendered by Spring MVC (Java)            │
-│  - STOMP WebSocket client (SockJS fallback)                     │
-│  - Vanilla JS for DOM updates only (no framework)               │
-│  - REST API calls for initial data (rooms, users, stats)        │
-└──────────────────────┬──────────────────────────────────────────┘
-                       │  STOMP over WebSocket / HTTP
-┌──────────────────────▼──────────────────────────────────────────┐
-│                        BACKEND (Java / Spring Boot 3.x)         │
-│                                                                  │
-│  ┌──────────────────────────────────────────────────────────┐   │
-│  │  WebSocket Layer                                          │   │
-│  │  ├── WebSocketConfig  (STOMP broker, endpoints)          │   │
-│  │  ├── ChatController   (@MessageMapping handlers)         │   │
-│  │  └── WebSocketEventHandler (connect/disconnect events)   │   │
-│  └──────────────────────────────────────────────────────────┘   │
-│                                                                  │
-│  ┌──────────────────────────────────────────────────────────┐   │
-│  │  Service Layer                                            │   │
-│  │  └── ChatService (thread-safe, virtual threads)          │   │
-│  │       ├── ConcurrentHashMap<sessionId, UserSession>      │   │
-│  │       ├── ConcurrentHashMap<roomId, ChatRoom>            │   │
-│  │       ├── CopyOnWriteArrayList<ChatMessage> per room     │   │
-│  │       └── ExecutorService (virtual threads)              │   │
-│  └──────────────────────────────────────────────────────────┘   │
-│                                                                  │
-│  ┌──────────────────────────────────────────────────────────┐   │
-│  │  REST API (ApiController)                                 │   │
-│  │  ├── GET  /api/rooms          - list rooms                │   │
-│  │  ├── GET  /api/rooms/{id}/history                         │   │
-│  │  ├── POST /api/rooms          - create room               │   │
-│  │  ├── GET  /api/users          - online users              │   │
-│  │  └── GET  /api/stats          - server stats              │   │
-│  └──────────────────────────────────────────────────────────┘   │
-│                                                                  │
-│  ┌──────────────────────────────────────────────────────────┐   │
-│  │  Threading Model (Java 21)                                │   │
-│  │  ├── Virtual thread per WebSocket message (inbound)      │   │
-│  │  ├── Virtual thread per broadcast (outbound)             │   │
-│  │  ├── Async @Service methods on virtual thread executor   │   │
-│  │  └── Bounded pool for CPU-intensive tasks                │   │
-│  └──────────────────────────────────────────────────────────┘   │
-└─────────────────────────────────────────────────────────────────┘
+- **Real-time messaging:** STOMP over WebSocket, with a SockJS fallback.
+- **Java 21 concurrency:** Virtual-thread executors handle asynchronous chat events and broadcasts.
+- **Room state:** The service tracks users, rooms, and recent messages in memory.
+- **Two interfaces:** WebSocket events handle live updates; REST endpoints expose room, user, and server information.
+
+## How it fits together
+
+```text
+Browser (Thymeleaf + JavaScript)
+  → STOMP / WebSocket → ChatController → ChatService
+  ← room broadcasts ← Spring messaging broker
 ```
 
-## Thread Safety Strategy
+| Start here | What to look for |
+| --- | --- |
+| [`index.html`](index.html) | Room UI, message rendering, typing and presence updates |
+| [`WebSocketConfig.java`](WebSocketConfig.java) | Broker configuration and message-channel executors |
+| [`ChatController.java`](ChatController.java) | Registration, room joins, sending messages, and typing events |
+| [`ChatService.java`](ChatService.java) | In-memory room and session state, recent history, and broadcasts |
+| [`ApiController.java`](ApiController.java) | HTTP endpoints for rooms, users, and server stats |
 
-| Component | Strategy |
-|-----------|----------|
-| User sessions | `ConcurrentHashMap` (lock-free reads) |
-| Chat rooms | `ConcurrentHashMap` (lock-free reads) |
-| Message history | `CopyOnWriteArrayList` (read-optimized) |
-| User counters | `AtomicInteger` (CAS operations) |
-| Async broadcast | `Executors.newVirtualThreadPerTaskExecutor()` |
-| Room membership | `ConcurrentHashMap.newKeySet()` |
+## Local build status
 
-## Message Flow
+This repository currently stores Java sources and resources at the root. A fresh clone is not ready to run with Maven as-is. For a standard Maven build, put the Java files under `src/main/java/` according to their declared packages, move `application.properties` to `src/main/resources/`, and place `index.html` under `src/main/resources/templates/`.
 
-```
-Client types → Enter
-      │
-      ▼
-WebSocket frame → STOMP /app/chat.send
-      │
-      ▼
-ChatController.sendMessage() [Virtual Thread N]
-      │
-      ▼
-ChatService.processMessage() [@Async, Virtual Thread M]
-      │
-      ├──► History stored in CopyOnWriteArrayList
-      │
-      └──► BroadcastExecutor.submit() [Virtual Thread K]
-                │
-                ▼
-          SimpMessagingTemplate.convertAndSend("/topic/room/general")
-                │
-                ▼
-          All subscribed clients receive the message
-```
+The project targets **JDK 21**. Once the layout is in place, the intended start command is `mvn spring-boot:run`, with the app configured for `http://localhost:8080`.
 
-## WebSocket Topics
-
-| Topic | Description |
-|-------|-------------|
-| `/topic/room/{id}` | Messages for a specific room |
-| `/topic/room/{id}/typing` | Typing indicators for a room |
-| `/topic/users` | User list updates |
-| `/user/queue/history` | Private history delivery on join |
-
-## STOMP Endpoints (Client → Server)
-
-| Destination | Payload | Description |
-|-------------|---------|-------------|
-| `/app/chat.register` | `{username}` | Register username |
-| `/app/chat.send` | `ChatMessage` | Send a message |
-| `/app/chat.join` | `{roomId}` | Join a room |
-| `/app/chat.typing` | `{}` | Typing indicator |
-
-## Project Structure
-
-```
-src/main/java/com/chatapp/
-├── ChatApplication.java              ← Entry point, enables virtual threads
-├── config/
-│   ├── WebSocketConfig.java          ← STOMP broker, endpoints, thread pools
-│   ├── SecurityConfig.java           ← Spring Security (permits all for demo)
-│   └── ThreadingConfig.java          ← Java 21 virtual thread executors
-├── model/
-│   ├── ChatMessage.java              ← Immutable record (id, content, sender...)
-│   ├── ChatRoom.java                 ← Room with ConcurrentHashSet members
-│   └── UserSession.java              ← User with avatar/color assignment
-├── service/
-│   └── ChatService.java              ← Core logic, thread-safe, @Async methods
-├── controller/
-│   ├── ChatController.java           ← @MessageMapping WebSocket handlers
-│   ├── ApiController.java            ← REST API (@RestController)
-│   └── PageController.java           ← Thymeleaf page serving
-└── handler/
-    └── WebSocketEventHandler.java    ← Connect/disconnect lifecycle events
-
-src/main/resources/
-├── application.properties            ← Spring config
-└── templates/
-    └── index.html                    ← Thymeleaf template (full UI)
-```
-
-## Prerequisites
-
-- **Java 21+** (for virtual threads)
-- **Maven 3.8+**
-
-## Run the Application
-
-```bash
-# Clone / navigate to project
-cd chat-app
-
-# Build and run
-mvn spring-boot:run
-
-# Or build JAR first
-mvn clean package
-java -jar target/multithreaded-chat-1.0.0.jar
-```
-
-Open: **http://localhost:8080**
-
-## Key Features
-
-- **Real-time messaging** via STOMP WebSocket with SockJS fallback
-- **Multithreaded** — Java 21 Virtual Threads handle all I/O concurrently
-- **Multiple rooms** — General, Tech Talk, Random, Announcements
-- **Typing indicators** — debounced, auto-clears after 3s
-- **Message history** — last 100 messages per room, delivered on join
-- **User avatars** — emoji + color auto-assigned per user
-- **Online presence** — join/leave events broadcast to room
-- **Thread-safe** — ConcurrentHashMap, CopyOnWriteArrayList, AtomicInteger
-- **Auto-reconnect** — client reconnects on WebSocket error
-- **REST API** — rooms, users, stats endpoints
-- **Java 21 features** — Records, sealed patterns, virtual threads
-
-## Extending
-
-**Add persistence (PostgreSQL):**
-```xml
-<dependency>
-    <groupId>org.springframework.boot</groupId>
-    <artifactId>spring-boot-starter-data-jpa</artifactId>
-</dependency>
-```
-
-**Add authentication (JWT):**
-```xml
-<dependency>
-    <groupId>org.springframework.boot</groupId>
-    <artifactId>spring-boot-starter-oauth2-resource-server</artifactId>
-</dependency>
-```
-
-**Add Redis pub/sub for multi-node:**
-```xml
-<dependency>
-    <groupId>org.springframework.boot</groupId>
-    <artifactId>spring-boot-starter-data-redis</artifactId>
-</dependency>
-```
-
-## Performance
-
-With Java 21 Virtual Threads:
-- Each WebSocket connection → 1 virtual thread (~1KB heap)
-- 10,000 concurrent users → ~10MB thread overhead
-- vs traditional threads → would need ~10GB at 1MB/thread
-
----
-
-*Built with Spring Boot 3.x · Java 21 · STOMP WebSocket · Thymeleaf*
+This is a learning prototype. Room history is held in memory, and no load-test results are claimed.

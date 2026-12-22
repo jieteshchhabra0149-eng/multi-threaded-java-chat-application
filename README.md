@@ -21,16 +21,25 @@ Browser (Thymeleaf + JavaScript)
 
 | Start here | What to look for |
 | --- | --- |
-| [`index.html`](index.html) | Room UI, message rendering, typing and presence updates |
-| [`WebSocketConfig.java`](WebSocketConfig.java) | Broker configuration and message-channel executors |
-| [`ChatController.java`](ChatController.java) | Registration, room joins, sending messages, and typing events |
-| [`ChatService.java`](ChatService.java) | In-memory room and session state, recent history, and broadcasts |
-| [`ApiController.java`](ApiController.java) | HTTP endpoints for rooms, users, and server stats |
+| [`index.html`](src/main/resources/templates/index.html) | Room UI, message rendering, typing and presence updates |
+| [`WebSocketConfig.java`](src/main/java/com/chatapp/config/WebSocketConfig.java) | Broker configuration and message-channel thread pools |
+| [`ChatController.java`](src/main/java/com/chatapp/controller/ChatController.java) | Registration, room joins, sending messages, and typing events |
+| [`ChatService.java`](src/main/java/com/chatapp/service/ChatService.java) | In-memory room and session state, recent history, and broadcasts |
+| [`ApiController.java`](src/main/java/com/chatapp/controller/ApiController.java) | HTTP endpoints for rooms, users, and server stats |
 
-## Local build status
+## Quick start
 
-This repository currently stores Java sources and resources at the root. A fresh clone is not ready to run with Maven as-is. For a standard Maven build, put the Java files under `src/main/java/` according to their declared packages, move `application.properties` to `src/main/resources/`, and place `index.html` under `src/main/resources/templates/`.
+Prerequisites: JDK 21 and Maven 3.8 or newer.
 
-The project targets **JDK 21**. Once the layout is in place, the intended start command is `mvn spring-boot:run`, with the app configured for `http://localhost:8080`.
+```bash
+mvn clean verify
+java -jar target/multithreaded-chat-1.0.0.jar --server.address=127.0.0.1
+```
 
-This is a learning prototype. Room history is held in memory, and no load-test results are claimed.
+Open http://localhost:8080 in two browser tabs and choose different usernames. Join the same room and try sending a message. You can also inspect the default rooms at http://localhost:8080/api/rooms.
+
+The repository uses the standard Maven directory layout: Java under `src/main/java`, application configuration under `src/main/resources`, Thymeleaf templates under `src/main/resources/templates`, and build smoke tests under `src/test/java`.
+
+## Scope and limitations
+
+NexusChat is a local learning prototype. It does not have production authentication; do not expose it to a public network. Room history is in memory and no load-test results are claimed. The smoke tests check the Spring application context, main chat page and default rooms; they are not end-to-end WebSocket or concurrency tests.

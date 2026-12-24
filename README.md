@@ -38,8 +38,8 @@ java -jar target/multithreaded-chat-1.0.0.jar --server.address=127.0.0.1
 
 Open http://localhost:8080 in two browser tabs and choose different usernames. Join the same room and try sending a message. You can also inspect the default rooms at http://localhost:8080/api/rooms.
 
-The repository uses the standard Maven directory layout: Java under `src/main/java`, application configuration under `src/main/resources`, Thymeleaf templates under `src/main/resources/templates`, and build smoke tests under `src/test/java`.
+The repository uses the standard Maven directory layout: Java under `src/main/java`, application configuration under `src/main/resources`, Thymeleaf templates under `src/main/resources/templates`, and integration tests under `src/test/java`.
 
 ## Scope and limitations
 
-NexusChat is a local learning prototype. It does not have production authentication; do not expose it to a public network. Room history is in memory and no load-test results are claimed. The smoke tests check the Spring application context, main chat page and default rooms; they are not end-to-end WebSocket or concurrency tests.
+NexusChat is a local learning prototype. It does not have production authentication; do not expose it to a public network. Room history is in memory and no load-test results are claimed. The integration tests check the main chat page, default rooms, and a real two-client SockJS/STOMP message exchange with its history entry. Chat message timestamps use ISO-8601 UTC strings compatible with the browser’s `Date.toISOString()`. This is not a browser UI, load, or general concurrency test.

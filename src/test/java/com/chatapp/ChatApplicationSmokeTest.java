@@ -190,6 +190,69 @@ class ChatApplicationSmokeTest {
         }
     }
 
+    @Test
+    void sessionsWithTheSameDisplayNameKeepIndependentRoomMembership() throws Exception {
+        var stompClient = new WebSocketStompClient(new SockJsClient(List.of(
+            new WebSocketTransport(new StandardWebSocketClient()))));
+        stompClient.setMessageConverter(new MappingJackson2MessageConverter());
+        StompSession first = null;
+        StompSession second = null;
+        var generalMessages = new LinkedBlockingQueue<Map<?, ?>>();
+        var techMessages = new LinkedBlockingQueue<Map<?, ?>>();
+        String sharedName = "shared-display-" + UUID.randomUUID();
+        try {
+            first = stompClient.connectAsync(baseUrl + "/ws",
+                new StompSessionHandlerAdapter() {}).get(10, TimeUnit.SECONDS);
+            subscribe(first, "/topic/room/general", generalMessages);
+            first.send("/app/chat.register", Map.of("username", sharedName));
+            awaitMessage(generalMessages, "content", sharedName + " joined the room");
+
+            subscribe(first, "/topic/room/tech", techMessages);
+            first.send("/app/chat.join", Map.of("roomId", "tech"));
+            awaitMessage(techMessages, "content", sharedName + " joined the room");
+
+            second = stompClient.connectAsync(baseUrl + "/ws",
+                new StompSessionHandlerAdapter() {}).get(10, TimeUnit.SECONDS);
+            second.send("/app/chat.register", Map.of("username", sharedName));
+            awaitMessage(generalMessages, "content", sharedName + " joined the room");
+            second.send("/app/chat.join", Map.of("roomId", "tech"));
+            awaitMessage(techMessages, "content", sharedName + " joined the room");
+
+            // The count is by connected session, even if display names are identical.
+            int bothConnected = activeRoomMembers("tech");
+
+            second.disconnect();
+            // The LEAVE event is sent after server-side membership cleanup completes.
+            awaitMessage(techMessages, "content", sharedName + " left the room");
+            int oneConnected = activeRoomMembers("tech");
+
+            assertAll("Each socket must have independent membership",
+                () -> assertEquals(2, bothConnected, "two sessions were collapsed into one user"),
+                () -> assertEquals(1, oneConnected, "disconnect removed the surviving member"));
+        } finally {
+            if (second != null && second.isConnected()) second.disconnect();
+            if (first != null && first.isConnected()) first.disconnect();
+            stompClient.stop();
+        }
+    }
+
+    private void subscribe(StompSession session, String destination,
+                           BlockingQueue<Map<?, ?>> messages) {
+        session.subscribe(destination, new StompFrameHandler() {
+            public Type getPayloadType(StompHeaders headers) { return Map.class; }
+            public void handleFrame(StompHeaders headers, Object payload) {
+                messages.add((Map<?, ?>) payload);
+            }
+        });
+    }
+
+    private int activeRoomMembers(String roomId) throws Exception {
+        var response = get("/api/rooms");
+        assertEquals(200, response.statusCode());
+        return roomById(new ObjectMapper().readTree(response.body()), roomId)
+            .path("activeUsers").asInt();
+    }
+
     private JsonNode roomById(JsonNode rooms, String id) {
         return java.util.stream.StreamSupport.stream(rooms.spliterator(), false)
             .filter(room -> id.equals(room.path("id").asText()))

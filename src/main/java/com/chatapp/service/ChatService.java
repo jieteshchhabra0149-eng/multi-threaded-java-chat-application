@@ -95,7 +95,7 @@ public class ChatService {
         if (session != null) {
             ChatRoom room = chatRooms.get(session.getCurrentRoom());
             if (room != null) {
-                room.removeUser(session.getUsername());
+                room.removeUser(sessionId);
             }
             session.setOnline(false);
             log.info("User disconnected: {}", session.getUsername());
@@ -118,11 +118,11 @@ public class ChatService {
         String prevRoom = user.getCurrentRoom();
         if (prevRoom != null && !prevRoom.equals(roomId)) {
             ChatRoom prev = chatRooms.get(prevRoom);
-            if (prev != null) prev.removeUser(user.getUsername());
+            if (prev != null) prev.removeUser(sessionId);
         }
 
         user.setCurrentRoom(roomId);
-        room.addUser(user.getUsername());
+        room.addUser(sessionId, user.getUsername());
 
         // Broadcast join event
         ChatMessage joinMsg = ChatMessage.event(

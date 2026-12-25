@@ -673,6 +673,13 @@
 
         .send-btn:active { transform: scale(0.95); }
 
+        .send-btn:disabled {
+            opacity: 0.45;
+            cursor: not-allowed;
+            transform: none;
+            background: var(--cyan);
+        }
+
         .input-actions {
             display: flex;
             align-items: center;
@@ -975,7 +982,7 @@
                 <span>Virtual Threads</span>
             </div>
             <div class="online-badge">
-                <span class="conn-indicator connected" id="conn-indicator"></span>
+                <span class="conn-indicator" id="conn-indicator"></span>
                 <span id="online-count">0</span> online
             </div>
             <div class="user-chip" id="user-chip" style="display:none">
@@ -1065,7 +1072,7 @@
                         onkeydown="handleKey(event)"
                         oninput="handleTyping()"
                     ></textarea>
-                    <button class="send-btn" onclick="sendMessage()" title="Send">➤</button>
+                    <button class="send-btn" id="send-btn" onclick="sendMessage()" title="Waiting for room" disabled>➤</button>
                 </div>
             </div>
         </div>
@@ -1118,6 +1125,17 @@
     let typingTimeout = null;
     let rooms = [];
     let onlineUsers = [];
+    // A history response acknowledges the single outstanding register/join.
+    let joinedRoom = null;
+    let pendingRoom = null;
+    let roomSubscriptions = [];
+    let roomSubscriptionEpoch = 0;
+    let joinTimeout = null;
+    let reconnectTimeout = null;
+    let pollInterval = null;
+    let viewReady = false;
+    let bufferedLiveMessages = [];
+    let renderedMessageIds = new Set();
 
     // ── Login ────────────────────────────────────────────────────────────
 
@@ -1178,61 +1196,144 @@
 
     function initWebSocket() {
         const socket = new SockJS('/ws');
-        stompClient = Stomp.over(socket);
-        stompClient.debug = null; // Suppress debug logs
+        const client = Stomp.over(socket);
+        stompClient = client;
+        client.debug = null; // Suppress debug logs
 
-        stompClient.connect({}, onConnected, onError);
+        client.connect({}, frame => onConnected(frame, client), err => onError(err, client));
     }
 
-    function onConnected(frame) {
+    function onConnected(frame, client) {
+        if (client !== stompClient) return;
+        clearTimeout(reconnectTimeout);
+        clearInterval(pollInterval);
         updateConnectionStatus(true);
-
-        // Subscribe to current room messages
+        joinedRoom = null;
+        pendingRoom = 'general'; // Server always auto-joins general on registration.
+        resetRoomView();
         subscribeToRoom(currentRoom);
 
-        // Subscribe to typing indicators
-        stompClient.subscribe(`/topic/room/${currentRoom}/typing`, msg => {
-            const data = JSON.parse(msg.body);
-            if (data.sender !== myUsername) showTyping(data.sender);
-        });
-
-        // Subscribe to history on join
-        stompClient.subscribe('/user/queue/history', msg => {
+        // Keep a single history subscription for this socket. There is at most
+        // one registration/join awaiting history, including an empty snapshot.
+        client.subscribe('/user/queue/history', msg => {
+            if (client !== stompClient || !pendingRoom) return;
             const history = JSON.parse(msg.body);
-            history.forEach(m => renderMessage(m, false));
-            scrollToBottom();
+            clearTimeout(joinTimeout);
+            joinedRoom = pendingRoom;
+            pendingRoom = null;
+            if (joinedRoom === currentRoom) {
+                viewReady = true;
+                const container = document.getElementById('messages');
+                container.innerHTML = '<div class="empty-state" id="empty-state"><div class="empty-icon">💬</div><div class="empty-text">No messages yet.<br>Be the first to say something!</div></div>';
+                history.forEach(m => renderRoomMessage(m, false));
+                bufferedLiveMessages.forEach(m => renderRoomMessage(m, true));
+                bufferedLiveMessages = [];
+                scrollToBottom();
+            }
+            requestDesiredRoom();
+            updateRoomReadiness();
         });
 
-        // Register user
-        stompClient.send('/app/chat.register', {}, JSON.stringify({ username: myUsername }));
+        armJoinTimeout(client);
+        client.send('/app/chat.register', {}, JSON.stringify({ username: myUsername }));
 
-        // Poll for user list and stats
+        // Poll for user list and stats; replace the prior timer on reconnect.
         loadUsers();
         loadStats();
-        setInterval(() => { loadUsers(); loadStats(); }, 8000);
+        pollInterval = setInterval(() => { loadUsers(); loadStats(); }, 8000);
     }
 
-    function onError(err) {
+    function armJoinTimeout(client) {
+        clearTimeout(joinTimeout);
+        joinTimeout = setTimeout(() => {
+            // No acknowledgement: don't send messages into an unknown room.
+            // Reconnect using the normal recovery path (and retain the draft).
+            if (client === stompClient && pendingRoom) onError('Room join timed out', client);
+        }, 10000);
+    }
+
+    function onError(err, client) {
+        if (client !== stompClient) return;
         console.error('WebSocket error', err);
+        stompClient = null; // Invalidate callbacks from the old socket.
+        roomSubscriptionEpoch++;
+        roomSubscriptions = [];
+        joinedRoom = null;
+        pendingRoom = null;
+        clearTimeout(joinTimeout);
+        clearInterval(pollInterval);
+        clearTimeout(reconnectTimeout);
+        if (client.ws && client.ws.readyState < 2) client.ws.close();
         updateConnectionStatus(false);
-        // Auto-reconnect after 3 seconds
-        setTimeout(initWebSocket, 3000);
+        resetRoomView();
+        updateRoomReadiness();
+        reconnectTimeout = setTimeout(initWebSocket, 3000);
+    }
+
+    function resetRoomView() {
+        viewReady = false;
+        bufferedLiveMessages = [];
+        renderedMessageIds = new Set();
+        clearTimeout(typingTimeout);
+        hideTyping();
+        const container = document.getElementById('messages');
+        container.innerHTML = '<div class="empty-state" id="empty-state"><div class="empty-icon">💬</div><div class="empty-text">Loading messages...</div></div>';
+        document.getElementById('scroll-fab').classList.remove('visible');
     }
 
     function subscribeToRoom(roomId) {
-        if (stompClient && stompClient.connected) {
-            stompClient.subscribe(`/topic/room/${roomId}`, msg => {
+        const client = stompClient;
+        if (!client?.connected) return;
+        const epoch = ++roomSubscriptionEpoch;
+        roomSubscriptions.forEach(sub => sub.unsubscribe());
+        const isCurrent = () => client === stompClient &&
+            epoch === roomSubscriptionEpoch && roomId === currentRoom;
+        roomSubscriptions = [
+            client.subscribe(`/topic/room/${roomId}`, msg => {
+                if (!isCurrent()) return;
                 const message = JSON.parse(msg.body);
-                renderMessage(message, true);
-                messageCount++;
-                document.getElementById('stat-msgs').textContent = messageCount;
-            });
+                if (message.room !== currentRoom) return;
+                if (!viewReady) bufferedLiveMessages.push(message);
+                else renderRoomMessage(message, true);
+            }),
+            client.subscribe(`/topic/room/${roomId}/typing`, msg => {
+                if (!isCurrent() || !viewReady) return;
+                const data = JSON.parse(msg.body);
+                if (data.room === currentRoom && data.sender !== myUsername) showTyping(data.sender);
+            })
+        ];
+    }
+
+    function renderRoomMessage(message, live) {
+        if (message.room !== currentRoom || renderedMessageIds.has(message.id)) return;
+        if (message.id != null) renderedMessageIds.add(message.id);
+        renderMessage(message, live);
+        if (live) {
+            messageCount++;
+            document.getElementById('stat-msgs').textContent = messageCount;
         }
+    }
+
+    function requestDesiredRoom() {
+        if (!stompClient?.connected || pendingRoom || joinedRoom === currentRoom) return;
+        pendingRoom = currentRoom;
+        armJoinTimeout(stompClient);
+        stompClient.send('/app/chat.join', {}, JSON.stringify({ roomId: pendingRoom }));
+    }
+
+    function isRoomReady() {
+        return Boolean(stompClient?.connected && viewReady && !pendingRoom && joinedRoom === currentRoom);
+    }
+
+    function updateRoomReadiness() {
+        const ready = isRoomReady();
+        const button = document.getElementById('send-btn');
+        button.disabled = !ready;
+        button.title = ready ? 'Send' : 'Waiting for room';
     }
 
     function joinRoom(roomId) {
         if (roomId === currentRoom) return;
-
         currentRoom = roomId;
 
         // Update room header
@@ -1242,15 +1343,10 @@
             document.getElementById('topbar-room-desc').textContent = room.description;
             document.getElementById('message-input').placeholder = `Message #${room.name}`;
         }
-
-        // Clear messages
-        const container = document.getElementById('messages');
-        container.innerHTML = '<div class="empty-state" id="empty-state"><div class="empty-icon">💬</div><div class="empty-text">Loading messages...</div></div>';
-
-        // Re-subscribe
+        resetRoomView();
         subscribeToRoom(roomId);
-
-        stompClient.send('/app/chat.join', {}, JSON.stringify({ roomId }));
+        requestDesiredRoom();
+        updateRoomReadiness();
         renderRoomList();
     }
 
@@ -1259,7 +1355,7 @@
     function sendMessage() {
         const input = document.getElementById('message-input');
         const content = input.value.trim();
-        if (!content || !stompClient?.connected) return;
+        if (!content || !isRoomReady()) return;
 
         const msg = {
             id: crypto.randomUUID(),
@@ -1289,7 +1385,7 @@
     }
 
     function handleTyping() {
-        if (!stompClient?.connected) return;
+        if (!isRoomReady()) return;
         clearTimeout(typingTimeout);
         stompClient.send('/app/chat.typing', {}, '{}');
         typingTimeout = setTimeout(() => hideTyping(), 2500);
@@ -1412,6 +1508,8 @@
     }
 
     function hideTyping() {
+        Object.values(typingClear).forEach(clearTimeout);
+        typingClear = {};
         typingUsers.clear();
         updateTypingBar();
     }

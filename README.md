@@ -47,3 +47,16 @@ The repository uses the standard Maven directory layout: Java under `src/main/ja
 ## Scope and limitations
 
 NexusChat is a local learning prototype. It does not have production authentication; do not expose it to a public network. Room history is in memory and no load-test results are claimed. The integration tests check the main chat page, default rooms, a real two-client SockJS/STOMP message exchange with its history entry, duplicate room creation preserving a live room’s members, name, message counter and history, and independent room membership for two sessions sharing a display name. Chat message timestamps use ISO-8601 UTC strings compatible with the browser’s `Date.toISOString()`. This is not a browser UI, load, or general concurrency test.
+
+
+### Room-switch regression checks
+
+Run `node --test tests/room-switch.test.cjs` (Node.js 22+, no npm install).
+The tests execute the actual inline browser JavaScript in a deterministic VM
+with STOMP and DOM doubles. They cover old room message/typing subscriptions,
+rapid switching and private history acknowledgement ordering, overlap between
+live events and history, preserving unsent drafts, and reconnecting to the
+selected room after a missing acknowledgement. This protects the frontend
+state machine; it does not replace actual browser/network or production
+authorization testing. The Java integration suite remains the real local
+SockJS/STOMP protocol regression check.

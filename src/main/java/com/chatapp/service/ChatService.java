@@ -56,14 +56,17 @@ public class ChatService {
     }
 
     /**
-     * Create a new chat room.
+     * Create a room once per ID. Retried or concurrent requests for an existing ID
+     * return the original room without resetting its members, metadata or history.
      */
     public ChatRoom createRoom(String id, String name, String description, String icon) {
-        ChatRoom room = new ChatRoom(id, name, description, icon);
-        chatRooms.put(id, room);
-        messageHistory.put(id, new CopyOnWriteArrayList<>());
-        log.info("Created room: {} ({})", name, id);
-        return room;
+        return chatRooms.computeIfAbsent(id, key -> {
+            ChatRoom room = new ChatRoom(key, name, description, icon);
+            // Initialize history before publishing the room to other threads.
+            messageHistory.putIfAbsent(key, new CopyOnWriteArrayList<>());
+            log.info("Created room: {} ({})", name, key);
+            return room;
+        });
     }
 
     /**

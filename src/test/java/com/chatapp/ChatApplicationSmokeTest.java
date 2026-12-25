@@ -134,6 +134,68 @@ class ChatApplicationSmokeTest {
         }
     }
 
+    @Test
+    void duplicateRoomCreationPreservesExistingRoomAndHistory() throws Exception {
+        var stompClient = new WebSocketStompClient(new SockJsClient(List.of(
+            new WebSocketTransport(new StandardWebSocketClient()))));
+        stompClient.setMessageConverter(new MappingJackson2MessageConverter());
+        StompSession session = null;
+        var messages = new LinkedBlockingQueue<Map<?, ?>>();
+        String username = "room-replay-" + UUID.randomUUID();
+        String messageId = UUID.randomUUID().toString();
+        try {
+            session = stompClient.connectAsync(baseUrl + "/ws",
+                new StompSessionHandlerAdapter() {}).get(10, TimeUnit.SECONDS);
+            session.subscribe("/topic/room/general", new StompFrameHandler() {
+                public Type getPayloadType(StompHeaders headers) { return Map.class; }
+                public void handleFrame(StompHeaders headers, Object payload) {
+                    messages.add((Map<?, ?>) payload);
+                }
+            });
+            session.send("/app/chat.register", Map.of("username", username));
+            awaitMessage(messages, "content", username + " joined the room");
+            session.send("/app/chat.send", Map.of(
+                "id", messageId, "content", "existing history", "sender", username,
+                "avatar", "🙂", "color", "#00D4FF", "type", "CHAT", "room", "general",
+                "timestamp", "2025-01-01T12:34:56.123Z"));
+            awaitMessage(messages, "id", messageId);
+
+            var mapper = new ObjectMapper();
+            JsonNode existing = roomById(mapper.readTree(get("/api/rooms").body()), "general");
+            assertEquals("General", existing.path("name").asText());
+            assertTrue(existing.path("activeUsers").asInt() >= 1);
+            assertTrue(existing.path("messageCount").asInt() >= 1);
+
+            // A replay with the same ID must not replace the room and discard its contents.
+            var duplicate = client.send(HttpRequest.newBuilder(URI.create(baseUrl + "/api/rooms"))
+                .timeout(Duration.ofSeconds(15)).header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(
+                    "{\"id\":\"general\",\"name\":\"Duplicate name\"}"))
+                .build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, duplicate.statusCode());
+            JsonNode after = roomById(mapper.readTree(get("/api/rooms").body()), "general");
+            JsonNode history = mapper.readTree(get("/api/rooms/general/history").body());
+            assertAll("Room creation replay must preserve live room state",
+                () -> assertEquals(existing.path("name").asText(), after.path("name").asText()),
+                // Other disconnected sessions may still be undergoing cleanup, but ours is connected.
+                () -> assertTrue(after.path("activeUsers").asInt() >= 1, "connected member was lost"),
+                () -> assertEquals(existing.path("messageCount").asInt(),
+                    after.path("messageCount").asInt(), "message counter was reset"),
+                () -> assertTrue(java.util.stream.StreamSupport.stream(history.spliterator(), false)
+                    .anyMatch(msg -> messageId.equals(msg.path("id").asText())),
+                    "existing message was lost"));
+        } finally {
+            if (session != null && session.isConnected()) session.disconnect();
+            stompClient.stop();
+        }
+    }
+
+    private JsonNode roomById(JsonNode rooms, String id) {
+        return java.util.stream.StreamSupport.stream(rooms.spliterator(), false)
+            .filter(room -> id.equals(room.path("id").asText()))
+            .findFirst().orElseThrow(() -> new AssertionError("Missing room " + id));
+    }
+
     private Map<?, ?> awaitMessage(BlockingQueue<Map<?, ?>> messages, String key, String value)
             throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);

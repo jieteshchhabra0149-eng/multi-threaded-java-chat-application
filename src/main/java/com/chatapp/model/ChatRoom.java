@@ -13,7 +13,8 @@ public class ChatRoom {
     private final String name;
     private final String description;
     private final String icon;
-    private final Set<String> activeUsers;
+    // Display names are not unique; identify membership by the socket session.
+    private final ConcurrentHashMap<String, String> membersBySession;
     private volatile LocalDateTime lastActivity;
     private volatile int messageCount;
 
@@ -22,18 +23,18 @@ public class ChatRoom {
         this.name = name;
         this.description = description;
         this.icon = icon;
-        this.activeUsers = ConcurrentHashMap.newKeySet();
+        this.membersBySession = new ConcurrentHashMap<>();
         this.lastActivity = LocalDateTime.now();
         this.messageCount = 0;
     }
 
-    public void addUser(String username) {
-        activeUsers.add(username);
+    public void addUser(String sessionId, String username) {
+        membersBySession.put(sessionId, username);
         lastActivity = LocalDateTime.now();
     }
 
-    public void removeUser(String username) {
-        activeUsers.remove(username);
+    public void removeUser(String sessionId) {
+        membersBySession.remove(sessionId);
     }
 
     public void incrementMessages() {
@@ -46,8 +47,9 @@ public class ChatRoom {
     public String getName() { return name; }
     public String getDescription() { return description; }
     public String getIcon() { return icon; }
-    public Set<String> getActiveUsers() { return activeUsers; }
-    public int getActiveUserCount() { return activeUsers.size(); }
+    // Retain the existing display-name view without exposing session IDs.
+    public Set<String> getActiveUsers() { return Set.copyOf(membersBySession.values()); }
+    public int getActiveUserCount() { return membersBySession.size(); }
     public LocalDateTime getLastActivity() { return lastActivity; }
     public int getMessageCount() { return messageCount; }
 }

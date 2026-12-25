@@ -1,7 +1,7 @@
 package com.chatapp.model;
 
 import com.fasterxml.jackson.annotation.JsonFormat;
-import java.time.LocalDateTime;
+import java.time.Instant;
 import java.util.UUID;
 
 /**
@@ -17,8 +17,8 @@ public record ChatMessage(
     MessageType type,
     String room,
 
-    @JsonFormat(pattern = "yyyy-MM-dd'T'HH:mm:ss")
-    LocalDateTime timestamp,
+    @JsonFormat(shape = JsonFormat.Shape.STRING)
+    Instant timestamp,
 
     String threadId,     // for threading / reply chains
     String replyTo       // message id being replied to
@@ -40,7 +40,7 @@ public record ChatMessage(
             UUID.randomUUID().toString(),
             content, sender, avatar, color,
             MessageType.CHAT, room,
-            LocalDateTime.now(),
+            Instant.now(),
             null, null
         );
     }
@@ -55,7 +55,7 @@ public record ChatMessage(
             UUID.randomUUID().toString(),
             msg, "System", "🔔", "#888",
             type, room,
-            LocalDateTime.now(),
+            Instant.now(),
             null, null
         );
     }
@@ -66,7 +66,7 @@ public record ChatMessage(
             UUID.randomUUID().toString(),
             sender + " is typing...", sender, "⌨️", "#888",
             MessageType.TYPING, room,
-            LocalDateTime.now(),
+            Instant.now(),
             null, null
         );
     }

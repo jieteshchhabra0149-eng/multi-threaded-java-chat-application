@@ -56,14 +56,17 @@ public class ChatService {
     }
 
     /**
-     * Create a new chat room.
+     * Create a room once per ID. Retried or concurrent requests for an existing ID
+     * return the original room without resetting its members, metadata or history.
      */
     public ChatRoom createRoom(String id, String name, String description, String icon) {
-        ChatRoom room = new ChatRoom(id, name, description, icon);
-        chatRooms.put(id, room);
-        messageHistory.put(id, new CopyOnWriteArrayList<>());
-        log.info("Created room: {} ({})", name, id);
-        return room;
+        return chatRooms.computeIfAbsent(id, key -> {
+            ChatRoom room = new ChatRoom(key, name, description, icon);
+            // Initialize history before publishing the room to other threads.
+            messageHistory.putIfAbsent(key, new CopyOnWriteArrayList<>());
+            log.info("Created room: {} ({})", name, key);
+            return room;
+        });
     }
 
     /**
@@ -92,7 +95,7 @@ public class ChatService {
         if (session != null) {
             ChatRoom room = chatRooms.get(session.getCurrentRoom());
             if (room != null) {
-                room.removeUser(session.getUsername());
+                room.removeUser(sessionId);
             }
             session.setOnline(false);
             log.info("User disconnected: {}", session.getUsername());
@@ -115,11 +118,11 @@ public class ChatService {
         String prevRoom = user.getCurrentRoom();
         if (prevRoom != null && !prevRoom.equals(roomId)) {
             ChatRoom prev = chatRooms.get(prevRoom);
-            if (prev != null) prev.removeUser(user.getUsername());
+            if (prev != null) prev.removeUser(sessionId);
         }
 
         user.setCurrentRoom(roomId);
-        room.addUser(user.getUsername());
+        room.addUser(sessionId, user.getUsername());
 
         // Broadcast join event
         ChatMessage joinMsg = ChatMessage.event(

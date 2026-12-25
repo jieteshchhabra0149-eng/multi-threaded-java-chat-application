@@ -8,7 +8,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.messaging.simp.SimpMessageHeaderAccessor;
 import org.springframework.messaging.simp.SimpMessageType;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
-import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
@@ -107,9 +106,9 @@ public class ChatService {
 
     /**
      * Handle a user joining a room.
-     * Async broadcast using virtual threads.
+     * Called in ordered STOMP dispatch to complete membership before the next
+     * frame from that session is handled.
      */
-    @Async("virtualThreadExecutor")
     public void joinRoom(String sessionId, String roomId) {
         UserSession user = activeSessions.get(sessionId);
         ChatRoom room = chatRooms.get(roomId);
@@ -143,9 +142,9 @@ public class ChatService {
 
     /**
      * Process and broadcast a chat message.
-     * Thread-safe: atomic append/eviction for history, virtual thread for broadcast.
+     * Complete room selection and history append in ordered STOMP dispatch;
+     * broadcast may still run on its separate virtual-thread executor.
      */
-    @Async("virtualThreadExecutor")
     public void processMessage(String sessionId, ChatMessage message) {
         UserSession user = activeSessions.get(sessionId);
         if (user == null) return;
@@ -172,7 +171,6 @@ public class ChatService {
     /**
      * Broadcast typing indicator (no history storage).
      */
-    @Async("virtualThreadExecutor")
     public void broadcastTyping(String sessionId) {
         UserSession user = activeSessions.get(sessionId);
         if (user == null) return;

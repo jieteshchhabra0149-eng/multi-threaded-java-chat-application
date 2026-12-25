@@ -21,8 +21,8 @@ import java.util.Map;
  * - Message send/receive
  * - Typing indicators
  *
- * Each @MessageMapping invocation runs on a virtual thread,
- * enabling extremely high concurrency (Java 21).
+ * Each socket's frames use ordered inbound dispatch while independent sockets
+ * can be processed concurrently. Broadcasts may run on virtual threads.
  */
 @Controller
 public class ChatController {

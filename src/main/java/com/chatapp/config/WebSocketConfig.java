@@ -9,7 +9,8 @@ import org.springframework.web.socket.config.annotation.*;
  * WebSocket + STOMP configuration.
  *
  * Uses an in-memory message broker with topic destinations.
- * Each connected client gets its own thread from the virtual thread pool.
+ * Independent clients share the inbound/outbound executors; frames from one
+ * session are handled in received order.
  *
  * Message flow:
  *   Client → /app/chat.send → @MessageMapping → broker → /topic/messages → All clients
@@ -31,6 +32,9 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
 
     @Override
     public void registerStompEndpoints(StompEndpointRegistry registry) {
+        // A send followed immediately by a room join must be handled in that
+        // order for each session, including subscription setup before registration.
+        registry.setPreserveReceiveOrder(true);
         // WebSocket endpoint with SockJS fallback
         registry.addEndpoint("/ws")
                 .setAllowedOriginPatterns("*")
@@ -39,7 +43,7 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
 
     @Override
     public void configureClientInboundChannel(ChannelRegistration registration) {
-        // Use virtual threads for inbound message processing (Java 21)
+        // Inbound STOMP workers (independent sessions can run concurrently).
         registration.taskExecutor()
                 .corePoolSize(10)
                 .maxPoolSize(100)
@@ -48,7 +52,7 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
 
     @Override
     public void configureClientOutboundChannel(ChannelRegistration registration) {
-        // Use virtual threads for outbound message broadcasting
+        // Outbound STOMP workers.
         registration.taskExecutor()
                 .corePoolSize(10)
                 .maxPoolSize(100)

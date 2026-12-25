@@ -392,6 +392,50 @@ class ChatApplicationSmokeTest {
         }
     }
 
+    @Test
+    void immediateSendThenRoomSwitchRetainsMessageInOriginalRoom() throws Exception {
+        var stompClient = new WebSocketStompClient(new SockJsClient(List.of(
+            new WebSocketTransport(new StandardWebSocketClient()))));
+        stompClient.setMessageConverter(new MappingJackson2MessageConverter());
+        StompSession session = null;
+        var histories = new LinkedBlockingQueue<List<?>>();
+        String username = "switch-" + UUID.randomUUID();
+        var mapper = new ObjectMapper();
+        try {
+            session = stompClient.connectAsync(baseUrl + "/ws",
+                new StompSessionHandlerAdapter() {}).get(10, TimeUnit.SECONDS);
+            subscribeHistory(session, histories);
+            session.send("/app/chat.register", Map.of("username", username));
+            assertNotNull(histories.poll(10, TimeUnit.SECONDS), "Registration history missing");
+
+            String current = "general";
+            for (int i = 0; i < 25; i++) {
+                String next = current.equals("general") ? "tech" : "general";
+                String id = UUID.randomUUID().toString();
+                // A user may press Send then immediately select another room.
+                session.send("/app/chat.send", Map.of(
+                    "id", id, "content", "before room switch", "sender", username,
+                    "avatar", "🙂", "color", "#00D4FF", "type", "CHAT", "room", current,
+                    "timestamp", "2025-01-01T12:34:56.123Z"));
+                session.send("/app/chat.join", Map.of("roomId", next));
+                assertNotNull(histories.poll(10, TimeUnit.SECONDS), "Next room history missing");
+
+                var original = mapper.readTree(get("/api/rooms/" + current + "/history").body());
+                var destination = mapper.readTree(get("/api/rooms/" + next + "/history").body());
+                assertTrue(java.util.stream.StreamSupport.stream(original.spliterator(), false)
+                    .anyMatch(m -> id.equals(m.path("id").asText())),
+                    "Sent message missing from its original room at iteration " + i);
+                assertFalse(java.util.stream.StreamSupport.stream(destination.spliterator(), false)
+                    .anyMatch(m -> id.equals(m.path("id").asText())),
+                    "Sent message leaked to the joined room at iteration " + i);
+                current = next;
+            }
+        } finally {
+            if (session != null && session.isConnected()) session.disconnect();
+            stompClient.stop();
+        }
+    }
+
     private boolean containsHistoryId(List<?> batch, String id) {
         return batch.stream().anyMatch(element ->
             element instanceof Map<?, ?> map && id.equals(map.get("id")));

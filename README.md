@@ -59,4 +59,7 @@ live events and history, preserving unsent drafts, and reconnecting to the
 selected room after a missing acknowledgement. This protects the frontend
 state machine; it does not replace actual browser/network or production
 authorization testing. The Java integration suite remains the real local
-SockJS/STOMP protocol regression check.
+SockJS/STOMP protocol regression check. It also exercises immediate send-then-switch
+traffic and requires each message to remain in the original room. The server
+processes each socket's incoming frames in order; independent sockets and async
+outbound broadcasts remain concurrent.

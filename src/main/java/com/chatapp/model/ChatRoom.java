@@ -3,6 +3,7 @@ package com.chatapp.model;
 import java.time.LocalDateTime;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Represents a chat room with thread-safe member tracking.
@@ -16,7 +17,7 @@ public class ChatRoom {
     // Display names are not unique; identify membership by the socket session.
     private final ConcurrentHashMap<String, String> membersBySession;
     private volatile LocalDateTime lastActivity;
-    private volatile int messageCount;
+    private final AtomicInteger messageCount = new AtomicInteger();
 
     public ChatRoom(String id, String name, String description, String icon) {
         this.id = id;
@@ -25,7 +26,6 @@ public class ChatRoom {
         this.icon = icon;
         this.membersBySession = new ConcurrentHashMap<>();
         this.lastActivity = LocalDateTime.now();
-        this.messageCount = 0;
     }
 
     public void addUser(String sessionId, String username) {
@@ -38,7 +38,7 @@ public class ChatRoom {
     }
 
     public void incrementMessages() {
-        messageCount++;
+        messageCount.incrementAndGet();
         lastActivity = LocalDateTime.now();
     }
 
@@ -51,5 +51,5 @@ public class ChatRoom {
     public Set<String> getActiveUsers() { return Set.copyOf(membersBySession.values()); }
     public int getActiveUserCount() { return membersBySession.size(); }
     public LocalDateTime getLastActivity() { return lastActivity; }
-    public int getMessageCount() { return messageCount; }
+    public int getMessageCount() { return messageCount.get(); }
 }

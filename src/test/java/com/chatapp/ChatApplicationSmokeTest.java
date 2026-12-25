@@ -236,6 +236,77 @@ class ChatApplicationSmokeTest {
         }
     }
 
+    @Test
+    void reportsEveryConcurrentChatMessageInTheRoomApi() throws Exception {
+        var stompClient = new WebSocketStompClient(new SockJsClient(List.of(
+            new WebSocketTransport(new StandardWebSocketClient()))));
+        stompClient.setMessageConverter(new MappingJackson2MessageConverter());
+        var sessions = new java.util.ArrayList<StompSession>();
+        var generalMessages = new LinkedBlockingQueue<Map<?, ?>>();
+        var roomMessages = new LinkedBlockingQueue<Map<?, ?>>();
+        String roomId = "random";
+        int writers = 4;
+        int perWriter = 40;
+        String prefix = "burst-" + UUID.randomUUID();
+        var mapper = new ObjectMapper();
+        int before = roomById(mapper.readTree(get("/api/rooms").body()), roomId)
+            .path("messageCount").asInt();
+        try {
+            for (int i = 0; i < writers; i++) {
+                var session = stompClient.connectAsync(baseUrl + "/ws",
+                    new StompSessionHandlerAdapter() {}).get(10, TimeUnit.SECONDS);
+                sessions.add(session);
+                if (i == 0) {
+                    subscribe(session, "/topic/room/general", generalMessages);
+                    subscribe(session, "/topic/room/" + roomId, roomMessages);
+                }
+                String username = prefix + "-" + i;
+                session.send("/app/chat.register", Map.of("username", username));
+                awaitMessage(generalMessages, "content", username + " joined the room");
+                session.send("/app/chat.join", Map.of("roomId", roomId));
+                awaitMessage(roomMessages, "content", username + " joined the room");
+            }
+            try (var executor = java.util.concurrent.Executors.newFixedThreadPool(writers)) {
+                var tasks = new java.util.ArrayList<java.util.concurrent.Future<?>>();
+                for (int i = 0; i < writers; i++) {
+                    int writer = i;
+                    tasks.add(executor.submit(() -> {
+                        for (int j = 0; j < perWriter; j++) {
+                            String id = prefix + "-" + writer + "-" + j;
+                            sessions.get(writer).send("/app/chat.send", Map.of(
+                                "id", id, "content", "test burst", "sender", prefix + "-" + writer,
+                                "avatar", "🙂", "color", "#00D4FF", "type", "CHAT", "room", roomId,
+                                "timestamp", "2025-01-01T12:34:56.123Z"));
+                        }
+                        return null;
+                    }));
+                }
+                for (var task : tasks) task.get(15, TimeUnit.SECONDS);
+            }
+            // Observe each distinct delivered event before reading the server's counter.
+            Set<String> expected = new HashSet<>();
+            for (int i = 0; i < writers; i++) {
+                for (int j = 0; j < perWriter; j++) expected.add(prefix + "-" + i + "-" + j);
+            }
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+            while (!expected.isEmpty()) {
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) break;
+                var message = roomMessages.poll(remaining, TimeUnit.NANOSECONDS);
+                if (message == null) break;
+                expected.remove(message.get("id"));
+            }
+            assertTrue(expected.isEmpty(), "Missing delivered messages: " + expected.size());
+            int after = roomById(mapper.readTree(get("/api/rooms").body()), roomId)
+                .path("messageCount").asInt();
+            assertEquals(writers * perWriter, after - before,
+                "The room API must count all delivered messages, even under concurrent traffic");
+        } finally {
+            for (var session : sessions) if (session.isConnected()) session.disconnect();
+            stompClient.stop();
+        }
+    }
+
     private void subscribe(StompSession session, String destination,
                            BlockingQueue<Map<?, ?>> messages) {
         session.subscribe(destination, new StompFrameHandler() {

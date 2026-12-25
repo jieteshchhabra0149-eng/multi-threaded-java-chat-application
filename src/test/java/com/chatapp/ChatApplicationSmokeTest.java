@@ -301,10 +301,109 @@ class ChatApplicationSmokeTest {
                 .path("messageCount").asInt();
             assertEquals(writers * perWriter, after - before,
                 "The room API must count all delivered messages, even under concurrent traffic");
+
+            var history = mapper.readTree(get("/api/rooms/" + roomId + "/history").body());
+            assertEquals(100, history.size(), "Room history must retain exactly 100 messages");
+            Set<String> historyIds = new HashSet<>();
+            history.forEach(message -> {
+                String id = message.path("id").asText();
+                assertTrue(id.startsWith(prefix + "-"), "History retained a stale message");
+                assertTrue(historyIds.add(id), "History contains a duplicate message");
+            });
         } finally {
             for (var session : sessions) if (session.isConnected()) session.disconnect();
             stompClient.stop();
         }
+    }
+
+    @Test
+    void joiningSocketReceivesExistingRoomHistoryWithoutLeakingToAnotherSocket() throws Exception {
+        var stompClient = new WebSocketStompClient(new SockJsClient(List.of(
+            new WebSocketTransport(new StandardWebSocketClient()))));
+        stompClient.setMessageConverter(new MappingJackson2MessageConverter());
+        StompSession writer = null;
+        StompSession reader = null;
+        var writerHistory = new LinkedBlockingQueue<List<?>>();
+        var readerHistory = new LinkedBlockingQueue<List<?>>();
+        var generalMessages = new LinkedBlockingQueue<Map<?, ?>>();
+        var roomMessages = new LinkedBlockingQueue<Map<?, ?>>();
+        String roomId = "announcements";
+        String messageId = UUID.randomUUID().toString();
+        String writerName = "writer-" + UUID.randomUUID();
+        String readerName = "reader-" + UUID.randomUUID();
+        try {
+            writer = stompClient.connectAsync(baseUrl + "/ws",
+                new StompSessionHandlerAdapter() {}).get(10, TimeUnit.SECONDS);
+            subscribeHistory(writer, writerHistory);
+            subscribe(writer, "/topic/room/general", generalMessages);
+            subscribe(writer, "/topic/room/" + roomId, roomMessages);
+            writer.send("/app/chat.register", Map.of("username", writerName));
+            awaitMessage(generalMessages, "content", writerName + " joined the room");
+            assertNotNull(writerHistory.poll(5, TimeUnit.SECONDS),
+                "Initial anonymous registration must receive a history snapshot");
+            writer.send("/app/chat.join", Map.of("roomId", roomId));
+            awaitMessage(roomMessages, "content", writerName + " joined the room");
+            var initiallyEmpty = writerHistory.poll(5, TimeUnit.SECONDS);
+            assertNotNull(initiallyEmpty, "Writer must receive its own room history");
+            assertTrue(initiallyEmpty.isEmpty(), "Fresh announcements room must start empty");
+            writer.send("/app/chat.send", Map.of(
+                "id", messageId, "content", "history before reader joined", "sender", writerName,
+                "avatar", "🙂", "color", "#00D4FF", "type", "CHAT", "room", roomId,
+                "timestamp", "2025-01-01T12:34:56.123Z"));
+            awaitMessage(roomMessages, "id", messageId);
+            // Confirm the message was stored before connecting the reader.
+            var history = new ObjectMapper().readTree(get("/api/rooms/" + roomId + "/history").body());
+            assertEquals(1, history.size());
+            assertEquals(messageId, history.get(0).path("id").asText());
+
+            reader = stompClient.connectAsync(baseUrl + "/ws",
+                new StompSessionHandlerAdapter() {}).get(10, TimeUnit.SECONDS);
+            subscribeHistory(reader, readerHistory);
+            reader.send("/app/chat.register", Map.of("username", readerName));
+            awaitMessage(generalMessages, "content", readerName + " joined the room");
+            reader.send("/app/chat.join", Map.of("roomId", roomId));
+            awaitMessage(roomMessages, "content", readerName + " joined the room");
+
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            List<?> delivered = null;
+            while (System.nanoTime() < deadline) {
+                var batch = readerHistory.poll(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+                if (batch == null) break;
+                if (containsHistoryId(batch, messageId)) {
+                    delivered = batch;
+                    break;
+                }
+            }
+            assertNotNull(delivered, "Joining anonymous socket never received its /user/queue/history");
+            assertEquals(1, delivered.size());
+            assertEquals("history before reader joined", ((Map<?, ?>) delivered.getFirst()).get("content"));
+            // The writer already received its own snapshots before the message was sent.
+            // The reader's targeted response must not reach it.
+            long noLeakDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(500);
+            while (System.nanoTime() < noLeakDeadline) {
+                var batch = writerHistory.poll(noLeakDeadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+                if (batch == null) break;
+                assertFalse(containsHistoryId(batch, messageId), "History response leaked to writer socket");
+            }
+        } finally {
+            if (reader != null && reader.isConnected()) reader.disconnect();
+            if (writer != null && writer.isConnected()) writer.disconnect();
+            stompClient.stop();
+        }
+    }
+
+    private boolean containsHistoryId(List<?> batch, String id) {
+        return batch.stream().anyMatch(element ->
+            element instanceof Map<?, ?> map && id.equals(map.get("id")));
+    }
+
+    private void subscribeHistory(StompSession session, BlockingQueue<List<?>> history) {
+        session.subscribe("/user/queue/history", new StompFrameHandler() {
+            public Type getPayloadType(StompHeaders headers) { return List.class; }
+            public void handleFrame(StompHeaders headers, Object payload) {
+                history.add((List<?>) payload);
+            }
+        });
     }
 
     private void subscribe(StompSession session, String destination,

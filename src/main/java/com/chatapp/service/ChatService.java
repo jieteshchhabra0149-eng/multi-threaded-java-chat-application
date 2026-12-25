@@ -5,6 +5,8 @@ import com.chatapp.model.ChatRoom;
 import com.chatapp.model.UserSession;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.messaging.simp.SimpMessageHeaderAccessor;
+import org.springframework.messaging.simp.SimpMessageType;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
@@ -18,7 +20,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  *
  * Thread safety strategy:
  * - ConcurrentHashMap for all shared state
- * - CopyOnWriteArrayList for message history (read-heavy)
+ * - Per-room bounded deque with atomic append/eviction and immutable snapshots
  * - AtomicInteger for counters
  * - Volatile for single-writer fields
  * - Virtual threads (Java 21) for async broadcast
@@ -34,7 +36,7 @@ public class ChatService {
     // Thread-safe collections
     private final ConcurrentHashMap<String, UserSession> activeSessions = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, ChatRoom> chatRooms = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, CopyOnWriteArrayList<ChatMessage>> messageHistory = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, RoomHistory> messageHistory = new ConcurrentHashMap<>();
     private final AtomicInteger userCounter = new AtomicInteger(0);
 
     // Virtual thread executor for async broadcasts
@@ -63,7 +65,7 @@ public class ChatService {
         return chatRooms.computeIfAbsent(id, key -> {
             ChatRoom room = new ChatRoom(key, name, description, icon);
             // Initialize history before publishing the room to other threads.
-            messageHistory.putIfAbsent(key, new CopyOnWriteArrayList<>());
+            messageHistory.putIfAbsent(key, new RoomHistory());
             log.info("Created room: {} ({})", name, key);
             return room;
         });
@@ -141,7 +143,7 @@ public class ChatService {
 
     /**
      * Process and broadcast a chat message.
-     * Thread-safe: CopyOnWriteArrayList for history, virtual thread for broadcast.
+     * Thread-safe: atomic append/eviction for history, virtual thread for broadcast.
      */
     @Async("virtualThreadExecutor")
     public void processMessage(String sessionId, ChatMessage message) {
@@ -155,15 +157,9 @@ public class ChatService {
 
         room.incrementMessages();
 
-        // Store in history (thread-safe via CopyOnWriteArrayList)
-        CopyOnWriteArrayList<ChatMessage> history = messageHistory.get(roomId);
-        if (history != null) {
-            history.add(message);
-            // Trim history if needed
-            if (history.size() > MAX_HISTORY_PER_ROOM) {
-                history.remove(0);
-            }
-        }
+        // Store the message and evict any oldest entry as one per-room operation.
+        RoomHistory history = messageHistory.get(roomId);
+        if (history != null) history.append(message);
 
         // Async broadcast to all room subscribers
         broadcastExecutor.submit(() -> {
@@ -196,12 +192,38 @@ public class ChatService {
      * Send message history to a specific user on join.
      */
     private void sendHistoryToUser(String sessionId, String roomId) {
-        List<ChatMessage> history = messageHistory.getOrDefault(roomId, new CopyOnWriteArrayList<>());
+        // This demo uses anonymous STOMP sockets, not authenticated Principal names.
+        // Spring needs the session header to resolve this user's private destination.
+        SimpMessageHeaderAccessor headers = SimpMessageHeaderAccessor.create(SimpMessageType.MESSAGE);
+        headers.setSessionId(sessionId);
+        headers.setLeaveMutable(true);
         messagingTemplate.convertAndSendToUser(
             sessionId,
             "/queue/history",
-            history
+            getRoomHistory(roomId),
+            headers.getMessageHeaders()
         );
+    }
+
+    /**
+     * Keep exactly the latest N appends in each room. A single short lock covers
+     * eviction and insertion so concurrent writers cannot over-trim the buffer.
+     * Readers receive detached, immutable snapshots; messages are immutable records.
+     * No network calls or broadcasts occur while this lock is held.
+     */
+    private static final class RoomHistory {
+        private final ArrayDeque<ChatMessage> messages = new ArrayDeque<>(MAX_HISTORY_PER_ROOM);
+
+        synchronized void append(ChatMessage message) {
+            if (messages.size() == MAX_HISTORY_PER_ROOM) {
+                messages.removeFirst();
+            }
+            messages.addLast(message);
+        }
+
+        synchronized List<ChatMessage> snapshot() {
+            return List.copyOf(messages);
+        }
     }
 
     // ── Getters ────────────────────────────────────────────────────────────────
@@ -223,7 +245,8 @@ public class ChatService {
     }
 
     public List<ChatMessage> getRoomHistory(String roomId) {
-        return messageHistory.getOrDefault(roomId, new CopyOnWriteArrayList<>());
+        RoomHistory history = messageHistory.get(roomId);
+        return history == null ? List.of() : history.snapshot();
     }
 
     public Optional<UserSession> getUserBySession(String sessionId) {

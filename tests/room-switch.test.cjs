@@ -11,7 +11,7 @@ const html = fs.readFileSync(process.env.NEXUS_TEMPLATE ||
   path.join(__dirname, '../src/main/resources/templates/index.html'), 'utf8');
 const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].at(-1)[1];
 
-function fixture() {
+function fixture({autoConnect=true}={}) {
   const elements = new Map(), subscriptions = [], sends = [], renders = [], typers = [], timers = new Map();
   let timerId = 0;
   function el(id) {
@@ -28,6 +28,7 @@ function fixture() {
     return elements.get(id);
   }
   let client;
+  const clients=[];
   function createClient() {
     return {
       connected: false,
@@ -45,7 +46,7 @@ function fixture() {
   const sandbox = {
     document:{getElementById:el, addEventListener(){}, createElement(){ return el(Symbol()); }},
     SockJS:function(){},
-    Stomp:{over(){ client=createClient(); return client;}},
+    Stomp:{over(){ client=createClient(); clients.push(client); return client;}},
     fetch:async()=>({json:async()=>[]}),
     crypto:{randomUUID:()=> 'local-id'},
     console:{error(){}, log(){}},
@@ -58,13 +59,13 @@ function fixture() {
   vm.runInContext(script, sandbox);
   sandbox.record = (m, animate)=>renders.push([m.id,m.room,animate]);
   sandbox.recordTyping=(name)=>typers.push(name);
-  vm.runInContext(`myUsername='learner'; rooms=[{id:'general',name:'General',description:'main'},{id:'tech',name:'Tech',description:'tech'},{id:'random',name:'Random',description:'random'}]; renderMessage=record; showTyping=recordTyping; initWebSocket();`,sandbox);
+  vm.runInContext(`myUsername='learner'; rooms=[{id:'general',name:'General',description:'main'},{id:'tech',name:'Tech',description:'tech'},{id:'random',name:'Random',description:'random'}]; renderMessage=record; showTyping=recordTyping; ${autoConnect ? 'initWebSocket();' : ''}`,sandbox);
   function deliver(dest, payload, includeStale=false) {
     subscriptions.filter(s=>s.dest===dest && (includeStale || s.active) && s.client===client).forEach(s=>s.callback({body:JSON.stringify(payload)}));
   }
   function activate(){ client.connected=true; client.success({}); }
   return {
-    el, subscriptions, sends, renders, typers, timers,
+    el, subscriptions, sends, renders, typers, timers, clients,
     get client(){return client;},
     activate, deliver,
     run:code=>vm.runInContext(code,sandbox),
@@ -166,4 +167,32 @@ test('returning to general while registration is in flight waits for initial ack
   assert.deepEqual(f.joinSends(),[]);
   assert.deepEqual(f.renders,[['registered','general',false]]);
   assert.equal(f.el('send-btn').disabled,false);
+});
+
+// The login overlay remains clickable during its 400ms fade. Exercise the real entry point
+// twice before the API room-list requests complete (e.g. Enter followed by a click).
+test('rapid duplicate login creates exactly one STOMP socket and preserves the accepted name', async()=>{
+  const f=fixture({autoConnect:false});
+  f.el('username-input').value='Alice';
+  f.run('connectChat()');
+  assert.equal(f.el('username-input').disabled,true);
+  assert.equal(f.el('login-submit').disabled,true);
+  f.el('username-input').value='Bob';
+  f.run('connectChat()');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(f.clients.length,1,'only one socket can be created by the login overlay');
+  f.activate();f.history([]);
+  assert.equal(f.sends.find(s=>s.dest==='/app/chat.register').body.username,'Alice');
+});
+
+test('blank username does not consume the one login attempt', async()=>{
+  const f=fixture({autoConnect:false});
+  f.el('username-input').value='  ';
+  f.run('connectChat()');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(f.clients.length,0);
+  f.el('username-input').value='Alice';
+  f.run('connectChat()');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(f.clients.length,1);
 });

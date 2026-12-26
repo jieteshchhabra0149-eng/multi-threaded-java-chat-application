@@ -56,7 +56,9 @@ The tests execute the actual inline browser JavaScript in a deterministic VM
 with STOMP and DOM doubles. They cover old room message/typing subscriptions,
 rapid switching and private history acknowledgement ordering, overlap between
 live events and history, preserving unsent drafts, and reconnecting to the
-selected room after a missing acknowledgement. This protects the frontend
+selected room after a missing acknowledgement. Duplicate login events during
+the fading overlay cannot create a second socket or replace the accepted
+display name; invalid blank input still permits retry. This protects the frontend
 state machine; it does not replace actual browser/network or production
 authorization testing. The Java integration suite remains the real local
 SockJS/STOMP protocol regression check. It also exercises immediate send-then-switch

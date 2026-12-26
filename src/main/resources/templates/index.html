@@ -954,7 +954,7 @@
             autocomplete="off"
         >
 
-        <button class="login-btn" onclick="connectChat()">
+        <button class="login-btn" id="login-submit" onclick="connectChat()">
             Enter the Chat →
         </button>
 
@@ -1117,6 +1117,7 @@
     // ═══════════════════════════════════════════════════════════════════
 
     let stompClient = null;
+    let loginStarted = false;
     let myUsername = '';
     let myAvatar = '';
     let myColor = '';
@@ -1144,6 +1145,7 @@
     });
 
     function connectChat() {
+        if (loginStarted) return;
         const input = document.getElementById('username-input');
         const username = input.value.trim();
         if (!username) {
@@ -1152,6 +1154,11 @@
             return;
         }
 
+        // Enter and click can both fire before the fading overlay disappears.
+        // Accept a single valid login, before loadRooms yields to the event loop.
+        loginStarted = true;
+        input.disabled = true;
+        document.getElementById('login-submit').disabled = true;
         myUsername = username;
         document.getElementById('login-screen').style.opacity = '0';
         document.getElementById('login-screen').style.transition = 'opacity 0.4s';
